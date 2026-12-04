@@ -300,6 +300,16 @@ class Tensor:
             hooks.tracer.alias(out, self)
         return out
 
+    def __deepcopy__(self, memo: dict[_int, Any]) -> Tensor:
+        out = type(self).__new__(type(self))
+        out._init(self._data.copy())
+        out._requires_grad = self._requires_grad and self._grad_fn is None
+        memo[id(self)] = out
+        return out
+
+    def __reduce__(self) -> Any:
+        return (_rebuild, (type(self), self._data, self._requires_grad and self._grad_fn is None))
+
     def detach_(self) -> Tensor:
         self._grad_fn = None
         self._requires_grad = False
@@ -864,6 +874,13 @@ class Tensor:
 
     def dot(self, other: Any) -> Tensor:
         return _ops.dot(self, other)
+
+
+def _rebuild(cls: type[Tensor], data: Array, requires_grad: bool) -> Tensor:
+    out = cls.__new__(cls)
+    out._init(np.array(data, copy=True))
+    out._requires_grad = requires_grad
+    return out
 
 
 def _shape_arg(args: tuple[Any, ...]) -> tuple[int, ...]:

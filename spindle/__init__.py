@@ -51,6 +51,7 @@ from spindle.random import (
     randn_like,
     randperm,
 )
+from spindle.serialization import load, save
 
 bool = bool_  # noqa: A001
 float = float32  # noqa: A001
@@ -68,6 +69,8 @@ __all__ = [
     "arange",
     "as_tensor",
     "autograd",
+    "load",
+    "save",
     "compile",
     "compiler",
     "bool",
