@@ -538,6 +538,80 @@ OPS: list[OpInfo] = [
         fixed(args(N(4, 3), N(3), N(3)), args(N(2, 3, 2, 2), N(3), N(3))),
     ),
     OpInfo("group_norm", F.group_norm, fixed(args(N(2, 4, 3), 2, N(4), N(4)))),
+    # composite layers and losses
+    OpInfo("linear", F.linear, fixed(args(N(3, 4), N(2, 4), N(2)), args(N(2, 3, 4), N(5, 4)))),
+    OpInfo(
+        "dropout",
+        lambda x: F.dropout(x, 0.4, True, generator=sp.Generator(3)),
+        fixed(args(N(3, 4))),
+    ),
+    OpInfo("embedding", F.embedding, fixed(args(np.array([[0, 2], [2, 1]]), N(3, 4)))),
+    OpInfo(
+        "scaled_dot_product_attention",
+        F.scaled_dot_product_attention,
+        fixed(
+            args(N(2, 3, 4), N(2, 5, 4), N(2, 5, 3)),
+            args(N(1, 4, 2), N(1, 4, 2), N(1, 4, 2), is_causal=True),
+            args(N(1, 2, 2), N(1, 3, 2), N(1, 3, 2), C(np.array([[True, False, True]] * 2))),
+        ),
+    ),
+    OpInfo("normalize", F.normalize, fixed(args(N(3, 4)), args(N(3, 4), 1.0, 0))),
+    OpInfo("cosine_similarity", F.cosine_similarity, fixed(args(N(3, 4), N(3, 4)))),
+    OpInfo("mse_loss", F.mse_loss, fixed(args(N(3, 4), N(3, 4)), args(N(5), N(5), "sum"))),
+    OpInfo("l1_loss", F.l1_loss, fixed(args(N(3, 4), C(np.zeros((3, 4)))))),
+    OpInfo(
+        "huber_loss",
+        F.huber_loss,
+        fixed(
+            args(
+                lambda r: r.choice([-1, 1], (3, 4)) * r.uniform(0.1, 0.8, (3, 4)) * 2,
+                C(np.zeros((3, 4))),
+                0.7,
+            )
+        ),
+    ),
+    OpInfo("smooth_l1_loss", F.smooth_l1_loss, fixed(args(N(3, 4), C(np.full((3, 4), 0.05)), 0.5))),
+    OpInfo(
+        "binary_cross_entropy",
+        F.binary_cross_entropy,
+        fixed(
+            args(lambda r: r.uniform(0.1, 0.9, (3, 4)), C(np.random.default_rng(0).random((3, 4))))
+        ),
+    ),
+    OpInfo(
+        "bce_with_logits",
+        F.binary_cross_entropy_with_logits,
+        fixed(
+            args(N(3, 4), C(np.random.default_rng(1).random((3, 4)))),
+            args(N(4), C(np.array([0.0, 1.0, 1.0, 0.0])), None, 2.5),
+        ),
+    ),
+    OpInfo(
+        "kl_div",
+        F.kl_div,
+        fixed(
+            args(N(3, 4), C(np.random.default_rng(2).dirichlet(np.ones(4), 3)), "batchmean"),
+            args(N(3, 4), N(3, 4), "sum", True),
+        ),
+    ),
+    OpInfo(
+        "cross_entropy",
+        F.cross_entropy,
+        fixed(
+            args(N(4, 3), np.array([0, 2, 1, 2])),
+            args(N(4, 3), np.array([0, 2, -100, 1]), N(3), -100, "mean", 0.1),
+            args(N(2, 3, 2), np.array([[0, 2], [1, 1]]), None, -100, "sum"),
+            args(
+                N(3, 4),
+                C(np.random.default_rng(3).dirichlet(np.ones(4), 3)),
+                None,
+                -100,
+                "mean",
+                0.2,
+            ),
+        ),
+    ),
+    OpInfo("nll_loss", F.nll_loss, fixed(args(N(4, 3), np.array([1, 0, 2, 2])))),
     # gradient checkpointing (first order only: the recomputation is detached)
     OpInfo(
         "checkpoint",
