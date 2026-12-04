@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -14,27 +15,51 @@ from spindle.autograd.grad_mode import no_grad
 from spindle.ops._util import as_tensor, norm_dim, unbroadcast
 
 
-def normalize_key(key: Any) -> tuple[Any, ...]:
-    """Convert an index key to a tuple of ints, slices, None, Ellipsis and arrays."""
+@dataclass(frozen=True)
+class Slot:
+    """Placeholder in an index key for the n-th index tensor argument."""
+
+    n: int
+
+
+def normalize_key(key: Any) -> tuple[tuple[Any, ...], list[Tensor]]:
+    """Split an index key into a template and the index tensors it uses.
+
+    The template holds ints, slices, None, Ellipsis, constant arrays and
+    :class:`Slot` markers. Index tensors are passed to ops as real inputs so
+    a traced graph sees them as values, not as frozen constants.
+    """
     if not isinstance(key, tuple):
         key = (key,)
     out: list[Any] = []
+    tensors: list[Tensor] = []
     for k in key:
         if isinstance(k, Tensor):
-            k = k._data
-        elif isinstance(k, list):
+            if k._data.dtype.kind not in "iub":
+                raise IndexError(f"tensors used as indices must be integer or bool, not {k.dtype}")
+            if k.ndim == 0 and k._data.dtype.kind in "iu":
+                out.append(int(k._data))
+                continue
+            out.append(Slot(len(tensors)))
+            tensors.append(k)
+            continue
+        if isinstance(k, list):
             k = np.asarray(k)
         if isinstance(k, np.ndarray):
             if k.ndim == 0 and k.dtype.kind in "iu":
                 k = int(k)
             elif k.dtype.kind not in "iub":
-                raise IndexError(f"tensors used as indices must be integer or bool, not {k.dtype}")
+                raise IndexError(f"arrays used as indices must be integer or bool, not {k.dtype}")
         elif isinstance(k, np.integer):
             k = int(k)
         elif isinstance(k, bool):
             k = np.asarray(k)
         out.append(k)
-    return tuple(out)
+    return tuple(out), tensors
+
+
+def fill_key(template: tuple[Any, ...], arrays: Sequence[Any]) -> tuple[Any, ...]:
+    return tuple(arrays[k.n] if isinstance(k, Slot) else k for k in template)
 
 
 def is_basic(key: tuple[Any, ...]) -> bool:
@@ -47,75 +72,87 @@ class Index(Function):
     is_view = True
 
     @staticmethod
-    def forward(ctx: Context, x: Array, key: tuple[Any, ...] = ()) -> Array:
+    def forward(ctx: Context, x: Array, *idx: Array, key: tuple[Any, ...] = ()) -> Array:
         ctx.in_shape = x.shape
         ctx.key = key
-        return np.asarray(x[key])
+        return np.asarray(x[fill_key(key, idx)])
 
     @staticmethod
-    def backward(ctx: Context, g: Tensor) -> Tensor:
+    def backward(ctx: Context, g: Tensor) -> tuple[Tensor | None, ...]:
         zeros = Tensor._wrap(np.zeros(ctx.in_shape, dtype=g._data.dtype))
-        return IndexAdd.apply(zeros, g, key=ctx.key)
+        idx = ctx.inputs[1:]
+        return (IndexAdd.apply(zeros, g, *idx, key=ctx.key),) + (None,) * len(idx)
 
     @staticmethod
-    def jvp(ctx: Context, out: Tensor, t: Tensor | None) -> Tensor | None:
-        return None if t is None else Index.apply(t, key=ctx.key)
+    def jvp(ctx: Context, out: Tensor, t: Tensor | None, *rest: Any) -> Tensor | None:
+        return None if t is None else Index.apply(t, *ctx.inputs[1:], key=ctx.key)
 
 
 class IndexAdd(Function):
     """Out of place ``base[key] += values``; repeated indices accumulate."""
 
     @staticmethod
-    def forward(ctx: Context, base: Array, values: Any, key: tuple[Any, ...] = ()) -> Array:
+    def forward(
+        ctx: Context, base: Array, values: Any, *idx: Array, key: tuple[Any, ...] = ()
+    ) -> Array:
         ctx.key = key
         ctx.vshape = np.shape(values)
+        real = fill_key(key, idx)
         out = base.copy()
-        if is_basic(key):
-            out[key] += values
+        if is_basic(real):
+            out[real] += values
         else:
-            np.add.at(out, key, values)
+            np.add.at(out, real, values)
         return np.asarray(out)
 
     @staticmethod
-    def backward(ctx: Context, g: Tensor) -> tuple[Tensor | None, Tensor | None]:
+    def backward(ctx: Context, g: Tensor) -> tuple[Tensor | None, ...]:
         n = ctx.needs_input_grad
-        gv = unbroadcast(Index.apply(g, key=ctx.key), ctx.vshape) if n[1] else None
-        return (g if n[0] else None), gv
+        idx = ctx.inputs[2:]
+        gv = unbroadcast(Index.apply(g, *idx, key=ctx.key), ctx.vshape) if n[1] else None
+        return ((g if n[0] else None), gv) + (None,) * len(idx)
 
     @staticmethod
-    def jvp(ctx: Context, out: Tensor, tb: Tensor | None, tv: Tensor | None) -> Tensor | None:
+    def jvp(
+        ctx: Context, out: Tensor, tb: Tensor | None, tv: Tensor | None, *rest: Any
+    ) -> Tensor | None:
         if tb is None and tv is None:
             return None
         base = tb if tb is not None else Tensor._wrap(np.zeros(out.shape, dtype=out._data.dtype))
         if tv is None:
             return base
-        return IndexAdd.apply(base, tv, key=ctx.key)
+        return IndexAdd.apply(base, tv, *ctx.inputs[2:], key=ctx.key)
 
 
 class IndexSet(Function):
     """Out of place ``base[key] = values``."""
 
     @staticmethod
-    def forward(ctx: Context, base: Array, values: Any, key: tuple[Any, ...] = ()) -> Array:
+    def forward(
+        ctx: Context, base: Array, values: Any, *idx: Array, key: tuple[Any, ...] = ()
+    ) -> Array:
         ctx.key = key
         ctx.vshape = np.shape(values)
         out = base.copy()
-        out[key] = values
+        out[fill_key(key, idx)] = values
         return np.asarray(out)
 
     @staticmethod
-    def backward(ctx: Context, g: Tensor) -> tuple[Tensor | None, Tensor | None]:
+    def backward(ctx: Context, g: Tensor) -> tuple[Tensor | None, ...]:
         n = ctx.needs_input_grad
-        gb = IndexSet.apply(g, 0.0, key=ctx.key) if n[0] else None
-        gv = unbroadcast(Index.apply(g, key=ctx.key), ctx.vshape) if n[1] else None
-        return gb, gv
+        idx = ctx.inputs[2:]
+        gb = IndexSet.apply(g, 0.0, *idx, key=ctx.key) if n[0] else None
+        gv = unbroadcast(Index.apply(g, *idx, key=ctx.key), ctx.vshape) if n[1] else None
+        return (gb, gv) + (None,) * len(idx)
 
     @staticmethod
-    def jvp(ctx: Context, out: Tensor, tb: Tensor | None, tv: Tensor | None) -> Tensor | None:
+    def jvp(
+        ctx: Context, out: Tensor, tb: Tensor | None, tv: Tensor | None, *rest: Any
+    ) -> Tensor | None:
         if tb is None and tv is None:
             return None
         base = tb if tb is not None else Tensor._wrap(np.zeros(out.shape, dtype=out._data.dtype))
-        return IndexSet.apply(base, tv if tv is not None else 0.0, key=ctx.key)
+        return IndexSet.apply(base, tv if tv is not None else 0.0, *ctx.inputs[2:], key=ctx.key)
 
 
 def _full_index(index: Array, dim: int) -> tuple[Array, ...]:
@@ -137,11 +174,11 @@ class Gather(Function):
     @staticmethod
     def backward(ctx: Context, g: Tensor) -> tuple[Tensor | None, None]:
         zeros = Tensor._wrap(np.zeros(ctx.in_shape, dtype=g._data.dtype))
-        return ScatterAdd.apply(zeros, ctx.index, g, dim=ctx.dim), None
+        return ScatterAdd.apply(zeros, ctx.inputs[1], g, dim=ctx.dim), None
 
     @staticmethod
     def jvp(ctx: Context, out: Tensor, t: Tensor | None, ti: Any) -> Tensor | None:
-        return None if t is None else Gather.apply(t, ctx.index, dim=ctx.dim)
+        return None if t is None else Gather.apply(t, ctx.inputs[1], dim=ctx.dim)
 
 
 class ScatterAdd(Function):
@@ -159,7 +196,7 @@ class ScatterAdd(Function):
     @staticmethod
     def backward(ctx: Context, g: Tensor) -> tuple[Tensor | None, None, Tensor | None]:
         n = ctx.needs_input_grad
-        gs = unbroadcast(Gather.apply(g, ctx.index, dim=ctx.dim), ctx.sshape) if n[2] else None
+        gs = unbroadcast(Gather.apply(g, ctx.inputs[1], dim=ctx.dim), ctx.sshape) if n[2] else None
         return (g if n[0] else None), None, gs
 
     @staticmethod
@@ -171,7 +208,7 @@ class ScatterAdd(Function):
         base = tb if tb is not None else Tensor._wrap(np.zeros(out.shape, dtype=out._data.dtype))
         if ts is None:
             return base
-        return ScatterAdd.apply(base, ctx.index, ts, dim=ctx.dim)
+        return ScatterAdd.apply(base, ctx.inputs[1], ts, dim=ctx.dim)
 
 
 class Scatter(Function):
@@ -189,8 +226,8 @@ class Scatter(Function):
     @staticmethod
     def backward(ctx: Context, g: Tensor) -> tuple[Tensor | None, None, Tensor | None]:
         n = ctx.needs_input_grad
-        gb = Scatter.apply(g, ctx.index, 0.0, dim=ctx.dim) if n[0] else None
-        gs = unbroadcast(Gather.apply(g, ctx.index, dim=ctx.dim), ctx.sshape) if n[2] else None
+        gb = Scatter.apply(g, ctx.inputs[1], 0.0, dim=ctx.dim) if n[0] else None
+        gs = unbroadcast(Gather.apply(g, ctx.inputs[1], dim=ctx.dim), ctx.sshape) if n[2] else None
         return gb, None, gs
 
     @staticmethod
@@ -200,7 +237,7 @@ class Scatter(Function):
         if tb is None and ts is None:
             return None
         base = tb if tb is not None else Tensor._wrap(np.zeros(out.shape, dtype=out._data.dtype))
-        return Scatter.apply(base, ctx.index, ts if ts is not None else 0.0, dim=ctx.dim)
+        return Scatter.apply(base, ctx.inputs[1], ts if ts is not None else 0.0, dim=ctx.dim)
 
 
 class Argsort(Function):
@@ -258,7 +295,8 @@ class CopySlices(Function):
 
 
 def getitem(x: Tensor, key: Any) -> Tensor:
-    return Index.apply(x, key=normalize_key(key))
+    template, idx = normalize_key(key)
+    return Index.apply(x, *idx, key=template)
 
 
 def index_set(x: Tensor, key: Any, value: Any) -> Tensor:
@@ -268,12 +306,14 @@ def index_set(x: Tensor, key: Any, value: Any) -> Tensor:
         from spindle.ops.elementwise import cast
 
         v = cast(v, x.dtype)
-    return IndexSet.apply(x, v, key=normalize_key(key))
+    template, idx = normalize_key(key)
+    return IndexSet.apply(x, v, *idx, key=template)
 
 
 def index_add(x: Tensor, key: Any, value: Any) -> Tensor:
     """Return a copy of ``x`` with ``value`` added at ``key`` (duplicates add up)."""
-    return IndexAdd.apply(x, as_tensor(value, like=x), key=normalize_key(key))
+    template, idx = normalize_key(key)
+    return IndexAdd.apply(x, as_tensor(value, like=x), *idx, key=template)
 
 
 def copy_slices(base: Tensor, value: Tensor, view_fn: Callable[[Tensor], Tensor]) -> Tensor:
@@ -311,7 +351,7 @@ def index_select(x: Tensor, dim: int, index: Any) -> Tensor:
     idx = _index_arr(index)
     if idx.ndim != 1:
         raise ValueError("index_select expects a 1-D index")
-    return Index.apply(x, key=(slice(None),) * d + (idx._data,))
+    return Index.apply(x, idx, key=(slice(None),) * d + (Slot(0),))
 
 
 def masked_fill(x: Tensor, mask: Any, value: Any) -> Tensor:

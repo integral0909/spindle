@@ -1,6 +1,6 @@
 """spindle: tensors with automatic differentiation, built on numpy."""
 
-from spindle import autograd, func, nn, ops, random, testing, utils  # noqa: E402
+from spindle import autograd, compiler, func, nn, ops, random, testing, utils
 from spindle._dtype import (
     DType,
     bool_,
@@ -24,6 +24,7 @@ from spindle.autograd import (
     set_grad_enabled,
 )
 from spindle.autograd.function import Function
+from spindle.compiler import compile
 from spindle.creation import (
     arange,
     as_tensor,
@@ -67,6 +68,8 @@ __all__ = [
     "arange",
     "as_tensor",
     "autograd",
+    "compile",
+    "compiler",
     "bool",
     "bool_",
     "double",

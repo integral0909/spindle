@@ -294,6 +294,10 @@ class Tensor:
         """Return a tensor sharing storage but cut from the graph."""
         out = Tensor._wrap(self._data)
         out._version = self._version
+        from spindle.autograd.function import hooks
+
+        if hooks.tracer is not None:
+            hooks.tracer.alias(out, self)
         return out
 
     def detach_(self) -> Tensor:

@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from spindle import _dtype
 from spindle import random as _random
 from spindle._tensor import Tensor
 from spindle.ops import (
@@ -45,7 +46,7 @@ from spindle.ops import (
 from spindle.ops import elementwise as E
 from spindle.ops import reduction as R
 from spindle.ops import shape as S
-from spindle.ops.indexing import getitem
+from spindle.ops.indexing import gather, getitem
 from spindle.ops.linalg import matmul
 
 __all__ = [
@@ -122,11 +123,11 @@ def dropout(
 
 def embedding(indices: Any, weight: Tensor, padding_idx: int | None = None) -> Tensor:
     """Look up rows of ``weight``. Rows at ``padding_idx`` get no gradient."""
-    idx = indices._data if isinstance(indices, Tensor) else np.asarray(indices)
+    idx = indices if isinstance(indices, Tensor) else Tensor(np.asarray(indices))
     out = getitem(weight, (idx,))
     if padding_idx is not None:
-        keep = Tensor._wrap((idx != padding_idx)[..., None].astype(weight._data.dtype))
-        out = out * keep + E.where(keep._data > 0, 0.0, out).detach()
+        keep = S.unsqueeze(E.cast(idx != padding_idx, weight.dtype), -1)
+        out = out * keep + (out * (1.0 - keep)).detach()
     return out
 
 
@@ -216,17 +217,20 @@ def cross_entropy(
         if reduction == "mean":
             return R.sum(per) / per.numel() if per.numel() else R.sum(per)
         return _reduce(per, reduction)
-    idx = t._data.reshape(-1).astype(np.int64)
-    valid = idx != ignore_index
-    safe = np.where(valid, idx, 0)
-    if np.any((safe < 0) | (safe >= c)):
+    flat = S.reshape(t, (-1,))
+    if flat.dtype != _dtype.int64:
+        flat = E.cast(flat, _dtype.int64)
+    valid = flat != ignore_index
+    safe = E.where(valid, flat, 0)
+    if np.any((safe._data < 0) | (safe._data >= c)):
         raise IndexError(f"target index out of range for {c} classes")
-    picked = getitem(lp, (np.arange(lp.shape[0]), safe))
-    wt = getitem(w, (safe,)) * Tensor._wrap(valid.astype(input._data.dtype))
+    picked = S.squeeze(gather(lp, 1, S.unsqueeze(safe, 1)), 1)
+    validf = E.cast(valid, input.dtype)
+    wt = getitem(w, (safe,)) * validf
     per = -picked * wt
     if eps > 0:
         smooth = -R.sum(lp * w, -1) / c
-        per = per * (1.0 - eps) + smooth * Tensor._wrap(valid.astype(input._data.dtype)) * eps
+        per = per * (1.0 - eps) + smooth * validf * eps
     if reduction == "mean":
         return R.sum(per) / R.sum(wt)
     if reduction == "sum":
@@ -280,8 +284,9 @@ def kl_div(
     if log_target:
         loss = E.exp(target) * (target - input)
     else:
-        safe = E.where(target._data > 0, target, 1.0)
-        loss = E.where(target._data > 0, target * (E.log(safe) - input), 0.0)
+        pos = target > 0
+        safe = E.where(pos, target, 1.0)
+        loss = E.where(pos, target * (E.log(safe) - input), 0.0)
     if reduction == "batchmean":
         return R.sum(loss) / input.shape[0]
     return _reduce(loss, reduction)

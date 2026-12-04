@@ -1022,7 +1022,7 @@ class Where(Function):
     def backward(ctx: Context, g: Tensor) -> tuple[None, Tensor | None, Tensor | None]:
         n = ctx.needs_input_grad
         zero = 0.0
-        c = ctx.cond
+        c = ctx.inputs[0]
         ga = unbroadcast(where(c, g, zero), ctx.sa) if n[1] else None
         gb = unbroadcast(where(c, zero, g), ctx.sb) if n[2] else None
         return None, ga, gb
@@ -1035,7 +1035,7 @@ class Where(Function):
             return None
         za = ta if ta is not None else 0.0
         zb = tb if tb is not None else 0.0
-        return expand_to(where(ctx.cond, za, zb), out.shape, out)
+        return expand_to(where(ctx.inputs[0], za, zb), out.shape, out)
 
 
 class Clamp(Function):
@@ -1193,7 +1193,7 @@ def floor_divide(a: Any, b: Any) -> Tensor:
 
 def where(cond: Any, a: Any, b: Any) -> Tensor:
     """Elementwise select. ``cond`` is not differentiated."""
-    c = cond._data if isinstance(cond, Tensor) else np.asarray(cond, dtype=bool)
+    c = cond if isinstance(cond, Tensor) else Tensor._wrap(np.asarray(cond, dtype=bool))
     if not isinstance(a, Tensor):
         a = _lift(a, b)
     if not isinstance(b, Tensor):
