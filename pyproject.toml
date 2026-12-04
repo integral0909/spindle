@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spindle"
+version = "0.1.0"
+description = "A tensor and automatic differentiation library built on numpy, with a small neural network stack."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "integral0909" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=2.0"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[tool.setuptools.packages.find]
+include = ["spindle*"]
+
+[tool.setuptools.package-data]
+spindle = ["py.typed"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E741", "B905"]
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+files = ["spindle"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"spindle/__init__.py" = ["F403"]
