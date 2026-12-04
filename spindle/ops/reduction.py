@@ -117,12 +117,13 @@ class Logsumexp(Function):
         ctx.shape, ctx.dims, ctx.keepdim = x.shape, dims, keepdim
         ctx.save_inputs(0)
         ctx.save_output()
-        if x.size == 0:
-            return np.asarray(np.log(np.sum(np.exp(x), axis=dims, keepdims=keepdim)))
-        m = np.max(x, axis=dims, keepdims=True)
-        m = np.where(np.isfinite(m), m, 0.0).astype(x.dtype, copy=False)
-        s = np.sum(np.exp(x - m), axis=dims, keepdims=True)
-        out = np.log(s) + m
+        with np.errstate(divide="ignore"):
+            if x.size == 0:
+                return np.asarray(np.log(np.sum(np.exp(x), axis=dims, keepdims=keepdim)))
+            m = np.max(x, axis=dims, keepdims=True)
+            m = np.where(np.isfinite(m), m, 0.0).astype(x.dtype, copy=False)
+            s = np.sum(np.exp(x - m), axis=dims, keepdims=True)
+            out = np.log(s) + m
         if not keepdim:
             out = np.squeeze(out, axis=dims)
         return np.asarray(out, dtype=x.dtype)

@@ -766,7 +766,9 @@ class Mul(_Binary):
     @staticmethod
     def forward(ctx: Context, a: Any, b: Any) -> Array:
         _Binary._shapes(ctx, a, b)
-        _save_tensor_args(ctx)
+        if ctx.saving:
+            n = ctx.needs_input_grad
+            _save(ctx, *([0] if n[1] else []), *([1] if n[0] else []))
         return np.asarray(np.multiply(a, b))
 
     @staticmethod
@@ -791,7 +793,8 @@ class Div(_Binary):
     @staticmethod
     def forward(ctx: Context, a: Any, b: Any) -> Array:
         _Binary._shapes(ctx, a, b)
-        _save_tensor_args(ctx)
+        if ctx.saving:
+            _save(ctx, *([0] if ctx.needs_input_grad[1] else []), 1)
         res = np.divide(a, b)
         if res.dtype.kind != "f":
             res = res.astype(_dtype.get_default_dtype().np_dtype)
@@ -1091,14 +1094,28 @@ class Compare(Function):
         return np.asarray(Compare._OPS[op](*args))
 
 
+def _save(ctx: Context, *idx: int) -> None:
+    """Save the tensor inputs among ``idx`` for backward."""
+    if not ctx.saving:
+        return
+    keep = [i for i in idx if isinstance(ctx.inputs[i], Tensor)]
+    ctx.saved_idx = keep
+    ctx.save_inputs(*keep)
+
+
 def _save_tensor_args(ctx: Context) -> None:
-    ctx.save_inputs(*[i for i, a in enumerate(ctx.inputs) if isinstance(a, Tensor)])
+    if ctx.saving:
+        _save(ctx, *range(len(ctx.inputs)))
 
 
 def _two(ctx: Context) -> tuple[Any, Any]:
-    """Return the two operands, using saved (version checked) tensors."""
-    saved = iter(ctx.saved_inputs)
-    vals = [next(saved) if isinstance(a, Tensor) else a for a in ctx.inputs]
+    """Return the two operands, using saved (version checked) tensors.
+
+    Tensor operands that were not saved come back as None.
+    """
+    vals = [None if isinstance(a, Tensor) else a for a in ctx.inputs]
+    for i, t in zip(ctx.saved_idx, ctx.saved_inputs):
+        vals[i] = t
     return vals[0], vals[1]
 
 
