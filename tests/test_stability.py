@@ -105,3 +105,10 @@ def test_float32_matmul_accuracy() -> None:
     b = rng.standard_normal((64, 64)).astype(np.float32)
     out = (sp.tensor(a) @ sp.tensor(b)).numpy()
     np.testing.assert_allclose(out, a.astype(np.float64) @ b, rtol=1e-4, atol=1e-4)
+
+
+def test_erf_matches_math_erf() -> None:
+    xs = np.concatenate([np.linspace(-7, 7, 4001), [0.0, 1e-12, 2.0, -2.0, 25.0]])
+    want = np.array([math.erf(v) for v in xs])
+    np.testing.assert_allclose(sp.erf(sp.tensor(xs)).numpy(), want, rtol=1e-14, atol=1e-15)
+    assert sp.erf(sp.tensor([0.5], dtype=sp.float32)).dtype == sp.float32

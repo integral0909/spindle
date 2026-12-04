@@ -21,11 +21,36 @@ _INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
 _SELU_ALPHA = 1.6732632423543772
 _SELU_SCALE = 1.0507009873554805
 
-_erf_scalar = np.frompyfunc(math.erf, 1, 1)
+_ERF_TAYLOR = [(-1.0) ** n / (math.factorial(n) * (2 * n + 1)) for n in range(48)]
 
 
 def _erf_np(x: Array) -> Array:
-    return np.asarray(_erf_scalar(x), dtype=x.dtype if x.dtype.kind == "f" else np.float64)
+    """Vectorised erf accurate to about 1e-15.
+
+    |x| <= 2 uses the Taylor series; larger |x| uses the continued fraction
+    for erfc evaluated from a fixed depth.
+    """
+    out_dtype = x.dtype if x.dtype.kind == "f" else np.dtype(np.float64)
+    z = np.asarray(x, dtype=np.float64)
+    a = np.abs(z)
+    res = np.empty_like(z)
+    small = a <= 2.0
+    if np.any(small):
+        xs = z[small]
+        x2 = xs * xs
+        acc = np.full_like(xs, _ERF_TAYLOR[-1])
+        for c in reversed(_ERF_TAYLOR[:-1]):
+            acc = acc * x2 + c
+        res[small] = (2.0 / math.sqrt(math.pi)) * xs * acc
+    big = ~small
+    if np.any(big):
+        xb = a[big]
+        t = xb.copy()
+        for k in range(80, 0, -1):
+            t = xb + (k / 2.0) / t
+        erfc = np.exp(-xb * xb) / (math.sqrt(math.pi) * t)
+        res[big] = np.sign(z[big]) * (1.0 - erfc)
+    return res.astype(out_dtype, copy=False)
 
 
 def _sigmoid_np(x: Array) -> Array:
